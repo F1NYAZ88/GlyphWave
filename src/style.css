@@ -668,3 +668,44 @@ header {
   left: 12px;
   width: calc(100% - 28px);
 }
+.login > .center {
+  overflow: auto;
+  padding: 20px 0;
+}
+.codeBox {
+  padding: 8px 10px 8px 16px;
+  justify-content: space-between;
+  background: #81ead00a;
+  border: 1px solid #81ead039;
+  border-radius: 12px;
+}
+.codeBox strong {
+  margin: 0;
+  color: var(--accent);
+  font-size: clamp(23px, 3vw, 30px);
+  letter-spacing: 3px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+.codeBox button {
+  width: auto;
+  margin: 0;
+  padding: 10px;
+}
+.codeStatus {
+  margin: 14px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.codeStatus time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.codeHint {
+  font-size: 13px;
+  margin: 14px 0 0;
+}
+.codeHint span {
+  user-select: text;
+  color: #e3e5e9;
+}

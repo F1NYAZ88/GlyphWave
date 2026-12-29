@@ -33,7 +33,7 @@ fn main() {
             logout,
             device_begin,
             device_open,
-            device_poll,
+            device_wait,
             device_cancel,
             load_settings,
             save_settings,

@@ -1,42 +1,101 @@
-import { useEffect, useState } from 'react'
-import { ArrowRight, ExternalLink, KeyRound } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { ArrowRight, Check, Copy, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react'
 import { Brand, notify } from './ui'
 import { call, useApp, type Profile } from './state'
 import { Ribbon } from './Ribbon'
-type Device = { user_code: string; verification_url: string; interval: number }
+
+type Device = {
+  id: string
+  user_code: string
+  verification_url: string
+  expires_in: number
+  shared_client: boolean
+}
+
+function Confirmation({ device, close }: { device: Device; close: () => void }) {
+  const [expires] = useState(() => Date.now() + device.expires_in * 1000)
+  const [remaining, setRemaining] = useState(device.expires_in)
+  const [copied, setCopied] = useState(false)
+  const { id, user_code } = device
+
+  useEffect(() => {
+    let active = true
+    const clock = window.setInterval(() => {
+      setRemaining(Math.max(0, Math.ceil((expires - Date.now()) / 1000)))
+    }, 1000)
+    void call<Profile | null>('device_wait', { id })
+      .then((profile) => {
+        if (!active) return
+        if (profile) useApp.setState({ profile })
+        else close()
+      })
+      .catch((e) => {
+        if (active) {
+          notify(e)
+          close()
+        }
+      })
+    return () => {
+      active = false
+      clearInterval(clock)
+      void call('device_cancel', { id }).catch(() => {})
+    }
+  }, [id, expires, close])
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 2200)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(user_code)
+      setCopied(true)
+    } catch {
+      notify('Выделите код и нажмите Ctrl+C')
+    }
+  }
+  return (
+    <>
+      <h1>Подтвердите вход</h1>
+      <p>
+        Откройте Яндекс ID и введите этот код. После подтверждения плеер откроется автоматически.
+      </p>
+      <div className="codeBox row">
+        <strong>{user_code}</strong>
+        <button
+          onClick={copy}
+          title={copied ? 'Скопировано' : 'Скопировать код'}
+          aria-label="Скопировать код"
+        >
+          {copied ? <Check size={19} /> : <Copy size={19} />}
+        </button>
+      </div>
+      <div className="row codeStatus" role="status">
+        <LoaderCircle className="spin" size={14} />
+        {copied ? 'Код скопирован' : remaining ? 'Ждём подтверждения' : 'Проверяем вход'}
+        <time>
+          {Math.floor(remaining / 60)}:{String(remaining % 60).padStart(2, '0')}
+        </time>
+      </div>
+      <button className="primary" onClick={() => call('device_open', { id }).catch(notify)}>
+        Открыть Яндекс ID <ExternalLink size={16} />
+      </button>
+      <p className="codeHint">
+        На другом устройстве откройте <span>{device.verification_url}</span>.{' '}
+        {device.shared_client && 'Яндекс может показать «Яндекс Музыку» для Android.'}
+      </p>
+      <button onClick={() => void call('device_cancel', { id }).catch(notify)}>Отменить</button>
+    </>
+  )
+}
 
 export function Login() {
   const [device, setDevice] = useState<Device>()
   const [busy, setBusy] = useState(false)
   const [manual, setManual] = useState(false)
-  useEffect(() => {
-    if (!device) return
-    let active = true,
-      timer = 0
-    function wait() {
-      timer = window.setTimeout(
-        async () => {
-          try {
-            const profile = await call<Profile | null>('device_poll')
-            if (!active) return
-            if (profile) useApp.setState({ profile })
-            else wait()
-          } catch (e) {
-            if (active) {
-              notify(e)
-              setDevice(undefined)
-            }
-          }
-        },
-        Math.max(1, device!.interval) * 1000,
-      )
-    }
-    wait()
-    return () => {
-      active = false
-      clearTimeout(timer)
-    }
-  }, [device])
+  const close = useCallback(() => setDevice(undefined), [])
   async function enter(token?: string) {
     setBusy(true)
     try {
@@ -58,22 +117,7 @@ export function Login() {
       <div className="center">
         <div className="form">
           {device ? (
-            <>
-              <h1>Подтвердите вход</h1>
-              <p>Введите код на странице Яндекса. Это окно можно оставить открытым.</p>
-              <strong>{device.user_code}</strong>
-              <button className="primary" onClick={() => call('device_open').catch(notify)}>
-                Открыть Яндекс ID <ExternalLink size={16} />
-              </button>
-              <button
-                onClick={() => {
-                  setDevice(undefined)
-                  void call('device_cancel').catch(notify)
-                }}
-              >
-                Отменить
-              </button>
-            </>
+            <Confirmation device={device} close={close} />
           ) : manual ? (
             <form
               onSubmit={(e) => {
@@ -118,7 +162,7 @@ export function Login() {
             </>
           )}
           {!manual && !device && (
-            <button onClick={() => useApp.setState({ page: 4, guest: true })}>
+            <button disabled={busy} onClick={() => useApp.setState({ page: 4, guest: true })}>
               Попробовать визуалы
             </button>
           )}
