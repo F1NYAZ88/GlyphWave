@@ -87,7 +87,7 @@ export default function App() {
                 {v.scene !== 'cover' ? (
                   <Scene id={v.scene} v={v} playing={playing || guest} />
                 ) : track ? (
-                  <Art url={track.cover} />
+                  <Art sources={track.cover} />
                 ) : (
                   <Ribbon />
                 )}

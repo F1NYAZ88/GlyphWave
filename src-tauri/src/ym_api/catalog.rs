@@ -7,14 +7,14 @@ pub struct Track {
     pub id: String,
     title: String,
     artist: String,
-    cover: String,
+    cover: Vec<String>,
     seconds: f64,
 }
 #[derive(Serialize)]
 pub struct Card {
     id: String,
     title: String,
-    cover: String,
+    cover: Vec<String>,
     kind: &'static str,
 }
 #[derive(Default, Serialize)]
@@ -43,23 +43,7 @@ fn string(v: &Value) -> String {
 pub fn items(v: &Value) -> impl Iterator<Item = &Value> {
     v.as_array().into_iter().flatten()
 }
-fn cover(v: &Value) -> String {
-    [
-        &v["coverUri"],
-        &v["cover"]["uri"],
-        &v["cover"]["itemsUri"][0],
-        &v["albums"][0]["coverUri"],
-    ]
-    .iter()
-    .find_map(|s| s.as_str())
-    .map(|s| {
-        format!(
-            "https://{}",
-            s.trim_start_matches("https://").replace("%%", "400x400")
-        )
-    })
-    .unwrap_or_default()
-}
+use super::artwork::covers;
 pub fn track(v: &Value) -> Option<Track> {
     let id = string(&v["id"]);
     valid_id(&id).ok()?;
@@ -70,7 +54,7 @@ pub fn track(v: &Value) -> Option<Track> {
             .filter_map(|a| a["name"].as_str())
             .collect::<Vec<_>>()
             .join(", "),
-        cover: cover(v),
+        cover: covers(v),
         seconds: v["durationMs"].as_f64().unwrap_or_default() / 1000.,
     })
 }
@@ -86,7 +70,7 @@ fn cards(list: &Value, kind: &'static str) -> Vec<Card> {
             Some(Card {
                 id,
                 title: v["title"].as_str().or(v["name"].as_str())?.into(),
-                cover: cover(v),
+                cover: covers(v),
                 kind,
             })
         })
@@ -147,6 +131,12 @@ pub async fn catalog(api: State<'_, Api>, query: Query) -> Result<Page> {
             out.tracks = items(&v["volumes"])
                 .flat_map(items)
                 .filter_map(track)
+                .map(|mut track| {
+                    if track.cover.is_empty() {
+                        track.cover = covers(&v);
+                    }
+                    track
+                })
                 .collect();
         }
         Query::Artist { id, page } => {

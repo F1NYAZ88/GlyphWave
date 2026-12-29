@@ -8,6 +8,7 @@ mod mini;
 use mini::switch_window;
 use storage::*;
 use tauri::Manager;
+use ym_api::artwork::load_artwork;
 use ym_api::auth::*;
 fn main() {
     tauri::Builder::default()
@@ -38,6 +39,7 @@ fn main() {
             load_settings,
             save_settings,
             catalog,
+            load_artwork,
             rate,
             stream,
             wave,

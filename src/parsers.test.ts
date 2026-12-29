@@ -46,7 +46,7 @@ describe('Rotor', () => {
   const make = (batch: string, ids: string[]) => ({
     session: 's',
     batch,
-    tracks: ids.map((id) => ({ id, title: 'Example', artist: 'X', seconds: 120, cover: '' })),
+    tracks: ids.map((id) => ({ id, title: 'Example', artist: 'X', seconds: 120, cover: [] })),
   })
   it('preserves batch per item and drops overlapping tracks', () => {
     const first = unpack(make('a', ['1', '2']))

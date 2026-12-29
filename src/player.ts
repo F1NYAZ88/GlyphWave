@@ -6,7 +6,7 @@ export type Track = {
   id: string
   title: string
   artist: string
-  cover: string
+  cover: string[]
   seconds: number
   rotor?: { session: string; batch: string }
 }
@@ -14,7 +14,7 @@ export type Card = {
   id: string
   kind: 'playlist' | 'artist' | 'album'
   title: string
-  cover: string
+  cover: string[]
 }
 export type Page = { tracks: Track[]; cards: Card[]; ids: string[] }
 export type Entry = Track | string
@@ -98,6 +98,18 @@ async function load(at: number) {
     if (g !== generation) return
     if (!track) throw Error('Трек недоступен')
     set({ current: track, duration: track.seconds })
+    // Rotor and search can return a short item without any album artwork.
+    // Fetch full metadata only for the current song, without delaying playback.
+    if (!track.cover.length && typeof item !== 'string') {
+      void query({ kind: 'tracks', ids: [id] })
+        .then(({ tracks }) => {
+          const cover = tracks[0]?.cover
+          if (g === generation && cover?.length) set({ current: { ...track, cover } })
+        })
+        .catch(() => {
+          /* Keep the fallback icon if metadata is unavailable. */
+        })
+    }
     if (track.rotor) void replenish()
     let source = warm?.id === id && Date.now() - warm.date < 180000 ? await warm.promise : null
     if (g !== generation) return

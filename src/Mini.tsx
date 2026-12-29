@@ -60,7 +60,7 @@ export function Mini() {
     <div className="mini" data-tauri-drag-region>
       <div className="miniArt">
         {s.v.scene === 'cover' ? (
-          <Art url={s.current?.cover} />
+          <Art sources={s.current?.cover} />
         ) : (
           <Scene id={s.v.scene} v={s.v} playing={s.playing} />
         )}

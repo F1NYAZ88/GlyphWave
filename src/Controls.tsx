@@ -11,21 +11,14 @@ import {
   Volume2,
   VolumeX,
   LoaderCircle,
-  Disc3,
 } from 'lucide-react'
 import { Icon } from './ui'
 import { useApp } from './state'
 import { usePlayer, time, type Track, rate, toggle, move, seek, shuffle } from './player'
 import type { ReactNode } from 'react'
 
-export function Art({ url }: { url?: string }) {
-  return (
-    <span className="art">
-      <Disc3 />
-      {url && <img key={url} src={url} alt="" onError={(e) => (e.currentTarget.hidden = true)} />}
-    </span>
-  )
-}
+import { Art } from './Art'
+export { Art } from './Art'
 export function Song({ track }: { track: Track | null }) {
   return (
     <div className="song">
@@ -60,7 +53,7 @@ export function Bar({ children }: { children?: ReactNode }) {
   return (
     <footer>
       <div className="row">
-        <Art url={s.current?.cover} />
+        <Art sources={s.current?.cover} />
         <Song track={s.current} />
         {s.current && <Ratings track={s.current} />}
       </div>

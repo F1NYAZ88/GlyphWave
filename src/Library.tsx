@@ -143,7 +143,7 @@ export function Library({ page }: { page: number }) {
                     open(c)
                   }}
                 >
-                  <Art url={c.cover} />
+                  <Art sources={c.cover} />
                   <b>{c.title}</b>
                   <small>
                     {{ artist: 'Исполнитель', album: 'Альбом', playlist: 'Плейлист' }[c.kind]}
@@ -161,7 +161,7 @@ export function Library({ page }: { page: number }) {
           {tracks.map((t, i) => (
             <div className={'row track ' + (current?.id === t.id ? 'selected' : '')} key={t.id + i}>
               <button onClick={() => start(i)}>
-                <Art url={t.cover} />
+                <Art sources={t.cover} />
                 <Song track={t} />
               </button>
               <Ratings track={t} />

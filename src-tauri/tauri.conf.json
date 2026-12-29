@@ -1,6 +1,6 @@
 {
   "productName": "GlyphWave",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "io.glyphwave.player",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -33,7 +33,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https://avatars.yandex.net https://avatars.mds.yandex.net; style-src 'self' 'unsafe-inline'; media-src http://127.0.0.1:*; object-src 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src http://127.0.0.1:*; object-src 'none'"
     }
   },
   "bundle": {

@@ -61,6 +61,7 @@ async fn result(request: RequestBuilder) -> Result<Value> {
         .ok_or_else(|| FORMAT.into())
 }
 
+pub mod artwork;
 pub mod audio;
 pub mod catalog;
 struct User<'a> {
