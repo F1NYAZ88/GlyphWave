@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 
 const LIMIT: usize = 2 * 1024 * 1024;
 static SLOTS: Semaphore = Semaphore::const_new(6);
+const MUSIC_AVATARS: &str = "music-avatars.music.yandex.net";
 const AVATARS: &str = "avatars.yandex.net";
 const MIRROR: &str = "avatars.mds.yandex.net";
 
@@ -26,7 +27,8 @@ fn image_url(value: &str, size: &str) -> Option<Url> {
     let mut url = Url::parse(&format!("https://{path}")).ok()?;
     if !matches!(
         url.host_str()?,
-        AVATARS
+        MUSIC_AVATARS
+            | AVATARS
             | MIRROR
             | "avatars.yandex.ru"
             | "avatars.mds.yandex.ru"
@@ -103,7 +105,7 @@ async fn fetch(client: &Client, url: Url) -> Option<Vec<u8>> {
     let mut response = client
         .get(url)
         .header("Accept", "image/webp,image/png,image/jpeg,image/gif")
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(18))
         .send()
         .await
         .ok()?;
@@ -145,6 +147,27 @@ mod tests {
     use super::*;
     use serde_json::json;
     const SAMPLE: &str = "avatars.yandex.net/get-music-content/95061/89c14a7d.a.5239478-1/%%";
+    const CURRENT: &str =
+        "music-avatars.music.yandex.net/get-music-content/16334817/daef4251.a.1193829-5/%%";
+
+    #[test]
+    fn current_catalog_cover_survives_parsing_and_has_a_legacy_fallback() {
+        let value = json!({
+            "id": "10994777", "title": "Sapphire",
+            "coverUri": CURRENT, "ogImage": CURRENT,
+            "albums": [{"coverUri": CURRENT}]
+        });
+        let track = super::super::catalog::track(&value).unwrap();
+        let ipc = serde_json::to_value(track).unwrap();
+        assert_eq!(ipc["cover"], json!([CURRENT]));
+        let urls = variants(&covers(&value));
+        assert_eq!(
+            urls[0].as_str(),
+            format!("https://{}", CURRENT.replace("%%", "400x400"))
+        );
+        assert_eq!(urls[1].host_str(), Some(MIRROR));
+        assert!(urls[1].path().ends_with("/200x200"));
+    }
 
     #[test]
     fn cover_fallbacks() {
@@ -179,6 +202,7 @@ mod tests {
             "",
             "http://127.0.0.1/get-image",
             "https://avatars.yandex.net.evil.test/get-image",
+            "https://music-avatars.music.yandex.net.evil.test/get-image",
             "https://avatars.yandex.net@localhost/get-image",
             "avatars.yandex.net:8000/get-image",
             "avatars.yandex.net/other",
@@ -191,10 +215,13 @@ mod tests {
     #[tokio::test]
     #[ignore = "Checks a public album cover on the Yandex image CDN"]
     async fn live_artwork() {
-        let v = json!({"albums":[{"coverUri":SAMPLE}]});
-        let data = download(&Api::new().http, &covers(&v))
-            .await
-            .expect("Public cover");
-        assert!(data.len() > 1000 && raster(&data));
+        let api = Api::new();
+        for source in [CURRENT, SAMPLE] {
+            let v = json!({"albums":[{"coverUri":source}]});
+            let data = download(&api.http, &covers(&v))
+                .await
+                .expect("Public cover");
+            assert!(data.len() > 1000 && raster(&data));
+        }
     }
 }

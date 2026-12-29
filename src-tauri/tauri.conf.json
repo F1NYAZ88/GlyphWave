@@ -1,6 +1,6 @@
 {
   "productName": "GlyphWave",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "identifier": "io.glyphwave.player",
   "build": {
     "beforeDevCommand": "npm run dev",
