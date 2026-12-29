@@ -1,0 +1,74 @@
+# Контракты GlyphWave
+
+Сверено с [документацией Яндекс ID](https://yandex.ru/dev/id/doc/ru/codes/screen-code-oauth) и [MarshalX/yandex-music-api, f54eaa4](https://github.com/MarshalX/yandex-music-api/tree/f54eaa475d89d8e694c84c83df64e4acd20ee43d/yandex_music). В частности, см. _client/device_auth.py, _client/rotor_sessions.py, _client/radio.py, _client/wave.py, _client/tracks.py, utils/sign_request.py и download_info.py. Реализация находится в `src-tauri/src/ym_api`. Протоколы проверены локально на фикстурах. Живой аккаунт при разработке не использовался.
+
+## Яндекс ID
+
+База `https://oauth.yandex.ru`. Оба POST используют application/x-www-form-urlencoded. Параметры клиента читаются во время работы в config.rs. Ответы OAuth идут без обёртки.
+
+| Запрос | Поля формы | Читаемые поля ответа |
+|---|---|---|
+| POST /device/code | client_id, device_id (постоянный UUID без дефисов), device_name | device_code, user_code, verification_url, interval, expires_in |
+| POST /token | grant_type=device_code, code=device_code, client_id, client_secret | access_token либо error, в том числе authorization_pending |
+
+В WebView не передаются device_code, client_secret или полученный access_token. При ручном вводе поле очищается после отправки в Rust. Открывается только адрес https://oauth.yandex.ru/device. Запрос статуса производится с интервалом сервера, не чаще раза в секунду.
+
+## Музыка
+
+База `https://api.music.yandex.net`. Заголовки `Authorization: OAuth <access_token>`, `X-Yandex-Music-Client: YandexMusicAndroid/24023621`, `Accept-Language: ru`. Таблицы показывают поля внутри JSON result. ID могут быть числами и строками. Для HTTP 401 при запросах Музыки удаляется сохранённая авторизация. Ошибки сети, HTTP 429 и 5xx допускают до двух повторов с увеличением задержки. После неопределённого ответа на POST возможна повторная доставка события.
+
+| Метод и путь | Параметры | Ответ |
+|---|---|---|
+| GET /account/status | — | account.uid, account.displayName или login, plus.hasPlus |
+| GET /users/{uid}/playlists/list | — | массив {kind,title,cover} |
+| GET /users/{uid}/playlists/{kind} | — | tracks[].id в порядке плейлиста |
+| GET /users/{uid}/{likes или dislikes}/tracks | — | library.tracks[].id |
+| POST /tracks | форма с повторяющимся track-ids, по 50 ID при прокрутке | массив треков, порядок восстанавливается по ID |
+| POST /users/{uid}/{likes или dislikes}/tracks/{add-multiple или remove} | форма track-ids с одним ID | revision или "ok" |
+| GET /search | text, type=all, page=0 | tracks.results, artists.results, albums.results |
+| GET /artists/{id}/tracks | page с нуля, page-size=50 | tracks[] |
+| GET /albums/{id}/with-tracks | — | volumes[][] |
+
+Трек содержит id, title, artists[].name, durationMs и coverUri или albums[0].coverUri. Для обложки плейлиста/артиста также читаются cover.uri и cover.itemsUri[0]. Только обложки с разрешённых хостов avatars загружает сам WebView. Списки ID запрашиваются целиком, метаданные — по мере открытия страниц и запуска треков.
+
+## Rotor
+
+POST отправляются в application/json.
+
+| Метод и путь | Тело или query | Ответ |
+|---|---|---|
+| GET /rotor/wave/settings | seeds=user:onyourwave | settingRestrictions.{moodEnergy,language,diversity}.possibleValues[] с name, value и необязательным serializedSeed, blocks[].items[] |
+| GET /rotor/stations/list | language=ru | массив station с id.type, id.tag и name |
+| POST /rotor/station/user:onyourwave/settings3 | type=rotor, moodEnergy, diversity, language для параметров без serializedSeed | "ok" |
+| POST /rotor/session/new | seeds[], queue=[], includeTracksInResponse=true, interactive=true | radioSessionId, batchId, sequence[].track |
+| POST /rotor/session/{radioSessionId}/tracks | queue[] с ID недавних и ожидающих воспроизведения треков | batchId, sequence[].track, возможны terminated или unknownSession |
+| POST /rotor/session/{radioSessionId}/feedback | объект ниже | объект подтверждения |
+
+По умолчанию используется seed `user:onyourwave`. При выборе жанра или занятия используется `type:tag`. К нему добавляются serializedSeed выбранных настроек. При отсутствии serializedSeed запись через settings3 может изменить настройки волны на других устройствах. Следующая партия запрашивается, когда после текущего осталось до трёх треков. В очереди каждый трек хранит собственные session и batch.
+
+```json
+{"batchId":"b","event":{"type":"trackFinished","timestamp":"2026-01-01T10:00:00.000Z","trackId":"42","totalPlayedSeconds":87.25}}
+```
+
+radioStarted добавляет верхнее поле from со значением radio-web и не содержит trackId. Остальные события передают trackId. Для trackFinished, skip и dislike учитывается фактически проигранное время без пауз, буферизации и переходов по шкале. Также отправляются trackStarted, like, unlike и undislike. Изменения коллекции выполняются отдельно.
+
+## Аудио и текст
+
+| Запрос | Ожидаемые данные |
+|---|---|
+| GET /tracks/{id}/download-info | массив codec, bitrateInKbps, preview, downloadInfoUrl |
+| GET downloadInfoUrl | XML с host, path, ts и s |
+| GET https://{host}/get-mp3/{digest}/{ts}{path} | поток CDN, при поддержке Range частичный ответ 206 |
+| GET /tracks/{id}/lyrics | параметры format=LRC или TEXT, timeStamp (Unix в секундах), sign. В ответе downloadUrl |
+| GET downloadUrl | строки UTF-8 |
+| GET /tracks/{id}/supplement | lyrics.fullLyrics или lyrics.lyrics |
+
+Для XML используется алгоритм совместимости из download_info.py. digest — MD5 в нижнем hex от конкатенации публичной соли протокола, path без начального слеша и s. Сначала пробуется FLAC, затем AAC/MP3 по убыванию битрейта. Только полные варианты, возвращённые download-info. Доступность FLAC этим способом не гарантирована. Ошибка WebView2 переключает вариант, затем трек. Нет расшифровки защищённых форматов.
+
+Подпись lyrics — Base64 от HMAC-SHA256 строки из числового trackId без альбома и timeStamp. В config.rs указан опубликованный в utils/sign_request.py параметр совместимости Android. Он не даёт прав пользователя. Для CDN, XML и текста заголовок OAuth не отправляется. Аудио в WebView поступает по http://127.0.0.1:{port}/{uuid}. Прокси принимает только зарегистрированные пути, пробрасывает Range, If-Range, статус, Content-Range, Accept-Ranges, Content-Type, Content-Length, ETag и Last-Modified, не сохраняет поток.
+
+## Что требует живой проверки
+
+1. Убедиться, что OAuth-клиент имеет права Музыки. Проверить выдачу и отмену кода, ручной вход, Плюс, восстановление после перезапуска, выход и 401.
+2. Открыть длинный плейлист, проверить вторую страницу, взаимное снятие оценок на сервере, поиск и карточки. Проверить качество и перемотку, включая отказ CDN, а также треки с LRC, обычным текстом и без него.
+3. Послушать несколько партий волны. Сверить допустимые seeds, применимость settings3, queue и доставку событий на треках из разных партий. Убедиться, что пауза и перемотка не увеличивают totalPlayedSeconds.

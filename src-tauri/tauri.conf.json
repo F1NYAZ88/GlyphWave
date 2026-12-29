@@ -1,0 +1,48 @@
+{
+  "productName": "GlyphWave",
+  "version": "0.1.0",
+  "identifier": "io.glyphwave.player",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "GlyphWave",
+        "width": 1090,
+        "height": 720,
+        "minWidth": 840,
+        "minHeight": 580,
+        "theme": "Dark",
+        "backgroundColor": "#101014"
+      },
+      {
+        "theme": "Dark",
+        "height": 122,
+        "label": "mini",
+        "decorations": false,
+        "width": 368,
+        "title": "GlyphWave Mini",
+        "resizable": false,
+        "alwaysOnTop": true,
+        "backgroundColor": "#101014",
+        "visible": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob: https://avatars.yandex.net https://avatars.mds.yandex.net; style-src 'self' 'unsafe-inline'; media-src http://127.0.0.1:*; object-src 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}
