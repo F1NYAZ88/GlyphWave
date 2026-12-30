@@ -13,12 +13,26 @@ import {
   LoaderCircle,
 } from 'lucide-react'
 import { Icon } from './ui'
+import { reconnectNow } from './reconnect'
 import { useApp } from './state'
 import { usePlayer, time, type Track, rate, toggle, move, seek, shuffle } from './player'
 import type { ReactNode } from 'react'
 
 import { Art } from './Art'
 export { Art } from './Art'
+export function ConnectionStatus() {
+  const retrying = usePlayer((s) => s.reconnecting || s.waveRetry)
+  if (!retrying) return null
+  return (
+    <div className="connection">
+      <div role="status" className="row">
+        <LoaderCircle size={15} className="spin" />
+        Переподключаемся…
+      </div>
+      <button onClick={reconnectNow}>Повторить сейчас</button>
+    </div>
+  )
+}
 export function Song({ track }: { track: Track | null }) {
   return (
     <div className="song">
@@ -50,6 +64,7 @@ export function Ratings({ track }: { track: Track }) {
 export function Bar({ children }: { children?: ReactNode }) {
   const s = usePlayer(),
     volume = useApp((a) => a.volume)
+  const pause = s.playing || s.loading || s.tuning
   return (
     <footer>
       <div className="row">
@@ -67,10 +82,10 @@ export function Bar({ children }: { children?: ReactNode }) {
           />
           <Icon icon={SkipBack} title="Назад" onClick={() => move(-1)} />
           <Icon
-            icon={s.loading ? LoaderCircle : s.playing ? Pause : Play}
-            title={s.playing ? 'Пауза' : 'Играть'}
-            className={'primary round ' + (s.loading ? 'spin' : '')}
-            disabled={!s.current || s.loading}
+            icon={pause ? Pause : Play}
+            title={pause ? 'Пауза' : 'Играть'}
+            className="primary round"
+            disabled={!s.hasQueue && !s.tuning}
             onClick={toggle}
           />
           <Icon icon={SkipForward} title="Далее" onClick={() => move(1)} />

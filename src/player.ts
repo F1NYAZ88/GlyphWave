@@ -2,6 +2,8 @@ import { unpack, Played, type Batch, type Filters } from './batches'
 import { create } from 'zustand'
 import { call, useApp } from './state'
 import { notify } from './ui'
+import { retryNetwork, waitForConnection } from './reconnect'
+import { link, playSource, release, type Link } from './stream'
 export type Track = {
   id: string
   title: string
@@ -26,6 +28,9 @@ export const usePlayer = create(() => ({
   current: null as Track | null,
   playing: false,
   loading: false,
+  reconnecting: false,
+  waveRetry: false,
+  hasQueue: false,
   position: 0,
   duration: 0,
   repeat: 0,
@@ -42,13 +47,12 @@ const audio = new Audio()
 let list: Entry[] = [],
   order: number[] = [],
   index = -1,
-  generation = 0,
+  playback = new AbortController(),
+  account = new AbortController(),
+  wanted = false,
+  awaitingNext = false,
   failures = 0
-type Link = { url: string; next: number }
 let warm: { id: string; date: number; promise: Promise<Link | null> } | undefined
-function link(id: string, start = 0) {
-  return call<Link>('stream', { id, start })
-}
 function preload() {
   const next = list[order[index + 1]]
   if (next && key(next) !== warm?.id)
@@ -73,29 +77,46 @@ export function shuffle() {
 }
 export function play(queue: Entry[], start = 0) {
   if (!queue.length) return
-  waveRequest++
-  set({ tuning: false })
+  cancelWave()
+  filling?.controller.abort()
+  filling = undefined
+  set({ hasQueue: true })
   list = queue.slice()
   failures = 0
   reorder(start)
   void load(index)
 }
-async function load(at: number) {
+function stopStream() {
+  playback.abort()
+  clock.pause()
+  release(audio)
+}
+function reconnecting() {
+  set({ reconnecting: true, loading: true, playing: false })
+}
+async function load(at: number, resume = false) {
   const item = list[order[at]]
   if (!item) return
-  finish('skip')
-  const g = ++generation
+  stopStream()
+  awaitingNext = false
+  playback = new AbortController()
+  const { signal } = playback
+  if (!resume) {
+    finish('skip')
+    set({ position: 0, duration: 0, current: null })
+  }
+  wanted = true
   index = at
-  audio.onerror = null
-  audio.pause()
-  audio.removeAttribute('src')
-  audio.load()
-  set({ position: 0, duration: 0, current: null, loading: true, playing: false })
+  set({ loading: true, playing: false, reconnecting: false })
   const id = key(item)
   try {
     const track =
-      typeof item === 'string' ? (await query({ kind: 'tracks', ids: [item] })).tracks[0] : item
-    if (g !== generation) return
+      get().current ??
+      (typeof item === 'string'
+        ? (await retryNetwork(() => query({ kind: 'tracks', ids: [item] }), signal, reconnecting))
+            .tracks[0]
+        : item)
+    if (signal.aborted) return
     if (!track) throw Error('Трек недоступен')
     set({ current: track, duration: track.seconds })
     // Rotor and search can return a short item without any album artwork.
@@ -104,7 +125,7 @@ async function load(at: number) {
       void query({ kind: 'tracks', ids: [id] })
         .then(({ tracks }) => {
           const cover = tracks[0]?.cover
-          if (g === generation && cover?.length) set({ current: { ...track, cover } })
+          if (!signal.aborted && cover?.length) set({ current: { ...track, cover } })
         })
         .catch(() => {
           /* Keep the fallback icon if metadata is unavailable. */
@@ -112,69 +133,97 @@ async function load(at: number) {
     }
     if (track.rotor) void replenish()
     let source = warm?.id === id && Date.now() - warm.date < 180000 ? await warm.promise : null
-    if (g !== generation) return
+    if (signal.aborted) return
     warm = undefined
-    if (!source) source = await link(id)
-    function startStream(s: Link) {
-      if (g !== generation) return
-      let failed = false
-      async function recover() {
-        if (failed || g !== generation) return
-        failed = true
-        try {
-          startStream(await link(id, s.next))
-        } catch {
-          skipBroken(g)
-        }
+    let variant = 0,
+      attempt = 0
+    while (!signal.aborted) {
+      source ??= await retryNetwork(() => link(id, variant), signal, reconnecting)
+      const before = get().position
+      const outcome = await playSource(
+        audio,
+        source,
+        signal,
+        () => get().position,
+        (position) => set({ position }),
+      )
+      if (signal.aborted) return
+      if (outcome === 'ended') {
+        finish('trackFinished')
+        move(1, true)
+        return
       }
-      audio.src = s.url
-      audio.onerror = recover
-      void audio.play().catch((e) => {
-        if (e.name !== 'AbortError') void recover()
-      })
+      clock.pause()
+      release(audio)
+      if (!wanted) return
+      set({ loading: true, playing: false })
+      if (outcome === 'network') {
+        // A new URL resumes the same track. Preserve its Rotor session,
+        // feedback clock and queue index even after a prolonged outage.
+        reconnecting()
+        if (get().position - before > 5) attempt = 0
+        await waitForConnection(signal, attempt++)
+        variant = 0
+      } else {
+        variant = source.next
+      }
+      source = null
     }
-    startStream(source)
   } catch {
-    skipBroken(g)
+    if (!signal.aborted) skipBroken()
   }
 }
-function skipBroken(g: number) {
-  if (g !== generation) return
+function skipBroken() {
   notify('Трек недоступен · ' + (get().current?.title || 'нет потока'))
-  set({ loading: false, playing: false })
+  set({ loading: false, playing: false, reconnecting: false })
   if (++failures >= 6) return
   if (index + 1 < order.length) void load(index + 1)
   else if (get().current?.rotor) move(1)
 }
 export function move(delta: number, ended = false) {
   if (!list.length) return
+  if (!ended) cancelWave()
   const at = ended && get().repeat === 2 ? index : index + delta
   if (at >= 0 && at < order.length) void load(at)
   else if (at >= order.length && get().current?.rotor) {
-    const g = generation
-    void replenish().then(() => {
-      if (g === generation && at < order.length) void load(at)
-    })
+    void continueWave()
   } else if (get().repeat === 1) void load(at < 0 ? order.length - 1 : 0)
   else if (at < 0) seek(0)
   else if (ended) set({ playing: false })
 }
 export function toggle() {
-  if (!get().current || get().loading) return
-  if (audio.paused) void audio.play().catch(() => void load(index))
-  else audio.pause()
+  const tuning = get().tuning
+  cancelWave()
+  if (get().loading || !audio.paused) {
+    wanted = false
+    if (get().loading) {
+      stopStream()
+      set({ loading: false, reconnecting: false, playing: false })
+    } else audio.pause()
+  } else if (!tuning && index >= 0) {
+    wanted = true
+    if (awaitingNext) move(1)
+    else if (audio.ended) void load(index)
+    else if (!audio.src || audio.error) void load(index, true)
+    else {
+      const { signal } = playback
+      void audio.play().catch(() => {
+        if (!signal.aborted && wanted && !audio.error) void load(index, true)
+      })
+    }
+  }
 }
 export function seek(t: number) {
-  if (audio.src) {
-    audio.currentTime = t
-    set({ position: t })
-  }
+  if (!get().current) return
+  if (audio.src && audio.readyState > 0) audio.currentTime = t
+  set({ position: t })
 }
 audio.onwaiting = audio.onseeking = () => clock.pause()
 audio.onseeked = () => {
   if (!audio.paused && audio.readyState >= 3) clock.resume()
 }
 audio.onplaying = () => {
+  if (!wanted || playback.signal.aborted || audio.paused) return
   failures = 0
   const t = get().current
   if (t?.rotor && !started) {
@@ -182,20 +231,15 @@ audio.onplaying = () => {
     report(t, 'trackStarted')
   }
   clock.resume()
-  set({ playing: true, loading: false })
+  set({ playing: true, loading: false, reconnecting: false })
   preload()
 }
 audio.onpause = () => {
   clock.pause()
   set({ playing: false })
 }
-audio.ontimeupdate = () => set({ position: audio.currentTime })
 audio.ondurationchange = () => {
   if (Number.isFinite(audio.duration)) set({ duration: audio.duration })
-}
-audio.onended = () => {
-  finish('trackFinished')
-  move(1, true)
 }
 usePlayer.subscribe((s) => {
   audio.muted = s.muted
@@ -203,26 +247,33 @@ usePlayer.subscribe((s) => {
 useApp.subscribe((s, old) => {
   audio.volume = s.volume
   if (s.profile === old.profile) return
-  waveRequest++
-  generation++
+  cancelWave()
+  account.abort()
+  account = new AbortController()
+  const { signal } = account
+  filling?.controller.abort()
+  filling = undefined
+  wanted = false
+  awaitingNext = false
+  stopStream()
   started = false
   clock = new Played()
   list = []
   order = []
   index = -1
   warm = undefined
-  audio.pause()
-  audio.removeAttribute('src')
-  audio.load()
+  last = { seeds: [] }
   set(usePlayer.getInitialState())
   if (s.profile)
     for (const negative of [false, true]) {
-      void query({ kind: 'ratings', negative })
+      void retryNetwork(() => query({ kind: 'ratings', negative }), signal)
         .then(({ ids }) => {
           if (useApp.getState().profile === s.profile)
             set(negative ? { dislikes: ids } : { likes: ids })
         })
-        .catch(notify)
+        .catch((e) => {
+          if (!signal.aborted) notify(e)
+        })
     }
 })
 export async function rate(track: Track, negative = false) {
@@ -265,12 +316,12 @@ let clock = new Played(),
 function report(track: Track, kind: string, seconds = clock.seconds()) {
   if (!track.rotor) return
   const data = { ...track.rotor, id: track.id, kind, seconds, timestamp: Date.now() }
-  const profile = useApp.getState().profile
+  const { signal } = account
   feedbackQueue = feedbackQueue
-    .then(async () => {
-      if (useApp.getState().profile === profile) await call('feedback', { data })
+    .then(() => retryNetwork(() => call<void>('feedback', { data }), signal))
+    .catch((e) => {
+      if (!signal.aborted) notify(e)
     })
-    .catch(notify)
 }
 function finish(kind: string) {
   const t = get().current
@@ -278,16 +329,37 @@ function finish(kind: string) {
   started = false
   clock = new Played()
 }
-let waveRequest = 0,
+let waveRequest: AbortController | undefined,
   last: Filters = { seeds: [] }
-let filling: { session: string; promise: Promise<void> } | undefined
+let filling:
+  | {
+      session: string
+      controller: AbortController
+      promise: Promise<void>
+      retrying: boolean
+      waiting?: AbortSignal
+    }
+  | undefined
+function cancelWave() {
+  waveRequest?.abort()
+  waveRequest = undefined
+  set({ tuning: false, waveRetry: false })
+}
 export async function startWave(filters = last) {
-  const id = ++waveRequest
-  set({ tuning: true })
+  waveRequest?.abort()
+  waveRequest = new AbortController()
+  const { signal } = waveRequest
+  set({ tuning: true, waveRetry: false })
   try {
-    let b = await call<Batch>('wave', { filters, queue: [] })
-    if (!b.tracks.length) b = await call<Batch>('wave', { filters, session: b.session, queue: [] })
-    if (id !== waveRequest) return
+    const request = (session?: string) =>
+      retryNetwork(
+        () => call<Batch>('wave', { filters, session, queue: [] }),
+        signal,
+        () => set({ waveRetry: true }),
+      )
+    let b = await request()
+    if (!b.tracks.length) b = await request(b.session)
+    if (signal.aborted) return
     const tracks = unpack(b)
     if (!tracks.length) throw 'Волна не вернула треки'
     last = filters
@@ -296,21 +368,52 @@ export async function startWave(filters = last) {
     report(tracks[0], 'radioStarted')
     play(tracks)
   } catch (e) {
-    if (id === waveRequest) notify(e)
+    if (!signal.aborted) notify(e)
   } finally {
-    if (id === waveRequest) set({ tuning: false })
+    if (!signal.aborted) cancelWave()
+  }
+}
+
+// At the end of the queue, wait for the same in-flight batch as the preloader.
+// A pause or a new selection must prevent a late batch from starting playback.
+async function continueWave() {
+  stopStream()
+  awaitingNext = true
+  playback = new AbortController()
+  const { signal } = playback
+  const next = replenish()
+  if (filling) filling.waiting = signal
+  if (filling?.retrying) reconnecting()
+  else set({ loading: true, playing: false, reconnecting: false })
+  await next
+  if (signal.aborted) return
+  if (index + 1 < order.length) void load(index + 1)
+  else {
+    set({ loading: false, reconnecting: false })
+    if (!waveRequest) void startWave()
   }
 }
 async function replenish() {
   const session = get().current?.rotor?.session
   if (!session || order.length - index > 4) return
   if (filling?.session === session) return filling.promise
+  filling?.controller.abort()
+  const controller = new AbortController()
+  const { signal } = controller
   const target = list
   const promise = (async () => {
     try {
       const queue = order.slice(Math.max(index - 10, 0)).map((i) => key(list[i]))
-      const b = await call<Batch>('wave', { session, queue, filters: last })
-      if (target !== list) return
+      const b = await retryNetwork(
+        () => call<Batch>('wave', { session, queue, filters: last }),
+        signal,
+        () => {
+          if (filling?.controller !== controller) return
+          filling.retrying = true
+          if (filling.waiting && !filling.waiting.aborted) reconnecting()
+        },
+      )
+      if (signal.aborted || target !== list) return
       const tracks = unpack(b, queue.slice(-4))
       if (!tracks.length) throw 'Волна не вернула новые треки'
       for (const t of tracks) {
@@ -325,14 +428,11 @@ async function replenish() {
       }
       preload()
     } catch (e) {
-      if (target === list) {
-        if (index + 1 >= order.length && (audio.ended || failures > 0)) void startWave()
-        else notify(e)
-      }
+      if (!signal.aborted && target === list && !filling?.waiting) notify(e)
     } finally {
-      if (filling?.session === session) filling = undefined
+      if (filling?.controller === controller) filling = undefined
     }
   })()
-  filling = { session, promise }
+  filling = { session, controller, promise, retrying: false }
   return promise
 }

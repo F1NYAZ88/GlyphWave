@@ -3,29 +3,32 @@ import { usePlayer, seek } from './player'
 import { call } from './state'
 import { Loading, notify } from './ui'
 import { parseLrc, type Line } from './lrc'
+import { retryNetwork } from './reconnect'
 
 export function Lyrics({ id }: { id?: string }) {
   const [lines, set] = useState<Line[] | string>()
   const panel = useRef<HTMLDivElement>(null)
   const time = usePlayer((s) => s.position)
   useEffect(() => {
-    let alive = true
-    if (id)
-      void call<string | null>('lyrics', { id })
-        .then((text) => {
-          if (!alive) return
-          const synced = parseLrc(text || '')
-          set(synced.length ? synced : text?.trim() || 'Текст недоступен')
-        })
-        .catch((e) => {
-          if (alive) {
-            set('Текст недоступен')
-            notify(e)
-          }
-        })
-    return () => {
-      alive = false
-    }
+    if (!id) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void retryNetwork(
+      () => call<string | null>('lyrics', { id }),
+      signal,
+      () => set('Переподключаемся…'),
+    )
+      .then((text) => {
+        if (signal.aborted) return
+        const synced = parseLrc(text || '')
+        set(synced.length ? synced : text?.trim() || 'Текст недоступен')
+      })
+      .catch((e) => {
+        if (signal.aborted) return
+        set('Текст недоступен')
+        notify(e)
+      })
+    return () => controller.abort()
   }, [id])
   let active = -1
   if (Array.isArray(lines)) for (let i = 0; i < lines.length && lines[i].at <= time; i++) active = i

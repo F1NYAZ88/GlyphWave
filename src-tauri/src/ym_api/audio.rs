@@ -7,8 +7,16 @@ use axum::{
     routing::get,
     Router,
 };
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 use uuid::Uuid;
 #[derive(Deserialize)]
 struct Manifest {
@@ -61,6 +69,7 @@ struct Link {
     key: String,
     url: String,
     born: Instant,
+    interrupted: Arc<AtomicBool>,
 }
 impl Proxy {
     pub fn bind() -> std::io::Result<Self> {
@@ -96,22 +105,38 @@ impl Proxy {
             key: key.clone(),
             url,
             born: Instant::now(),
+            interrupted: Default::default(),
         });
         format!("http://127.0.0.1:{}/{key}", self.port)
     }
+    fn interrupted(&self, key: &str) -> bool {
+        let key = key.strip_prefix('/').unwrap_or(key);
+        self.links
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|link| link.key == key && link.interrupted.load(Ordering::Relaxed))
+    }
 }
+
+// HTMLMediaElement exposes neither the upstream status nor errors after headers.
+#[tauri::command]
+pub fn stream_failure(key: String, proxy: tauri::State<'_, Proxy>) -> bool {
+    proxy.interrupted(&key)
+}
+
 async fn pipe(
     State(proxy): State<Proxy>,
     Path(key): Path<String>,
     headers: HeaderMap,
 ) -> std::result::Result<Out, StatusCode> {
-    let url = proxy
+    let (url, interrupted) = proxy
         .links
         .lock()
         .unwrap()
         .iter()
         .find(|l| l.key == key && l.born.elapsed().as_secs() < 7200)
-        .map(|l| l.url.clone())
+        .map(|l| (l.url.clone(), l.interrupted.clone()))
         .ok_or(StatusCode::NOT_FOUND)?;
     let mut req = proxy.client.get(url).header(ACCEPT_ENCODING, "identity");
     for h in [RANGE, IF_RANGE] {
@@ -120,15 +145,11 @@ async fn pipe(
         }
     }
     // Only retry before handing the response body to WebView2.
-    let mut attempt = 0;
-    let r = loop {
-        let r = req.try_clone().ok_or(StatusCode::BAD_GATEWAY)?.send().await;
-        if attempt >= 2 || matches!(&r,Ok(r) if r.status()!=429&&!r.status().is_server_error()) {
-            break r.map_err(|_| StatusCode::BAD_GATEWAY)?;
-        }
-        tokio::time::sleep(Duration::from_millis(450 << attempt)).await;
-        attempt += 1;
-    };
+    let r = send_with_retries(req).await.map_err(|error| {
+        interrupted.store(error == NETWORK, Ordering::Relaxed);
+        StatusCode::BAD_GATEWAY
+    })?;
+    interrupted.store(transient(r.status()), Ordering::Relaxed);
     let mut out = Out::builder()
         .status(r.status())
         .header(CACHE_CONTROL, "no-store");
@@ -144,7 +165,10 @@ async fn pipe(
             out = out.header(h, v)
         }
     }
-    out.body(Body::from_stream(r.bytes_stream()))
+    let body = r.bytes_stream().inspect_err(move |_| {
+        interrupted.store(true, Ordering::Relaxed);
+    });
+    out.body(Body::from_stream(body))
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 #[derive(Serialize)]
@@ -163,30 +187,133 @@ pub async fn stream(
     let v = user
         .fetch(user.get(&format!("/tracks/{}/download-info", valid_id(&id)?)))
         .await?;
-    for (i, file) in variants(v)?.into_iter().enumerate().skip(start) {
-        let manifest_url = file.download_info_url.replacen("http://", "https://", 1);
-        if !manifest_url.starts_with("https://") {
-            continue;
-        }
-        let Ok(r) = send(proxy.client.get(manifest_url)).await else {
-            continue;
-        };
-        if r.status().is_success() {
-            if let Ok(xml) = r.text().await {
-                if let Ok(url) = direct(&xml) {
-                    return Ok(Stream {
-                        url: proxy.register(url),
-                        next: i + 1,
-                    });
-                }
+    let requests = variants(v)?
+        .into_iter()
+        .enumerate()
+        .skip(start)
+        .filter_map(|(i, file)| {
+            let manifest_url = file.download_info_url.replacen("http://", "https://", 1);
+            manifest_url
+                .starts_with("https://")
+                .then(|| (i, proxy.client.get(manifest_url)))
+        });
+    select_stream(&proxy, requests).await
+}
+
+async fn manifest(request: RequestBuilder) -> Result<String> {
+    let response = send(request).await?;
+    if !response.status().is_success() {
+        return Err(FORMAT.into());
+    }
+    direct(&response.text().await.map_err(|_| NETWORK)?)
+}
+
+async fn select_stream(
+    proxy: &Proxy,
+    requests: impl Iterator<Item = (usize, RequestBuilder)>,
+) -> Result<Stream> {
+    let mut failure = "Трек недоступен";
+    for (i, request) in requests {
+        match manifest(request).await {
+            Ok(url) => {
+                return Ok(Stream {
+                    url: proxy.register(url),
+                    next: i + 1,
+                })
             }
+            Err(error) if error == NETWORK => failure = NETWORK,
+            Err(_) => {}
         }
     }
-    Err("Трек недоступен".into())
+    Err(failure.into())
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::{stream, StreamExt};
+
+    async fn fixtures() -> String {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        let router = Router::new()
+            .route("/busy", get(|| async { StatusCode::TOO_MANY_REQUESTS }))
+            .route("/down", get(|| async { StatusCode::SERVICE_UNAVAILABLE }))
+            .route("/expired", get(|| async { StatusCode::UNAUTHORIZED }))
+            .route("/invalid", get(|| async { "invalid" }))
+            .route("/manifest", get(|| async {
+                "<download-info><host>cdn.example</host><path>/abc.mp3</path><ts>42</ts><s>xyz</s></download-info>"
+            }))
+            .route("/cut", get(|| async {
+                // Send headers and one chunk before terminating the connection.
+                let first = stream::once(async { Ok::<_,std::io::Error>("abc") });
+                let end = stream::once(async {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+                });
+                ([(CONTENT_LENGTH,"10")], Body::from_stream(first.chain(end)))
+            }));
+        tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn metadata_distinguishes_network_from_invalid_data_and_expiry() {
+        let root = fixtures().await;
+        let client = Api::new().http;
+        for (path, expected) in [
+            ("busy", NETWORK),
+            ("cut", NETWORK),
+            ("invalid", FORMAT),
+            ("expired", EXPIRED),
+        ] {
+            assert_eq!(
+                result(client.get(format!("{root}/{path}")))
+                    .await
+                    .unwrap_err(),
+                expected
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn manifests_retry_only_when_no_fallback_works() {
+        let root = fixtures().await;
+        let proxy = Proxy::bind().unwrap();
+        let requests = |paths: [&str; 2]| {
+            paths
+                .map(|p| proxy.client.get(format!("{root}/{p}")))
+                .into_iter()
+                .enumerate()
+        };
+        let resolved = select_stream(&proxy, requests(["cut", "manifest"]))
+            .await
+            .unwrap();
+        assert_eq!(resolved.next, 2);
+        let failed = select_stream(&proxy, requests(["down", "missing"])).await;
+        assert_eq!(failed.err().as_deref(), Some(NETWORK));
+        let missing = select_stream(&proxy, requests(["missing", "invalid"])).await;
+        assert_eq!(missing.err().as_deref(), Some("Трек недоступен"));
+    }
+
+    #[tokio::test]
+    async fn proxy_detects_interruption_per_link_even_after_headers() {
+        let root = fixtures().await;
+        let proxy = Proxy::bind().unwrap();
+        let client = Client::new();
+        let cut = proxy.register(format!("{root}/cut"));
+        let down = proxy.register(format!("{root}/down"));
+        let missing = proxy.register(format!("{root}/missing"));
+        let r = client.get(&cut).send().await.unwrap();
+        assert_eq!(r.status(), 200);
+        assert!(r.bytes().await.is_err());
+        assert!(proxy.interrupted(reqwest::Url::parse(&cut).unwrap().path()));
+        assert_eq!(client.get(&down).send().await.unwrap().status(), 503);
+        assert!(proxy.interrupted(down.rsplit('/').next().unwrap()));
+        assert_eq!(client.get(&missing).send().await.unwrap().status(), 404);
+        assert!(!proxy.interrupted(missing.rsplit('/').next().unwrap()));
+        assert!(!proxy.interrupted("unknown"));
+    }
+
     #[test]
     fn xml() {
         assert_eq!(direct("<download-info><host>cdn.example</host><path>/abc/file.mp3</path><ts>42</ts><s>xyz</s></download-info>").unwrap(),"https://cdn.example/get-mp3/734567c666ecef1a1c012fc572fcce15/42/abc/file.mp3");

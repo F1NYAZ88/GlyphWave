@@ -15,7 +15,7 @@ import { Brand, Toast, Loading, notify, Icon } from './ui'
 import { Login } from './Login'
 import { useApp, call } from './state'
 import { Wave } from './Wave'
-import { Bar, Art, Song } from './Controls'
+import { Bar, Art, Song, ConnectionStatus } from './Controls'
 import { usePlayer } from './player'
 import { Library } from './Library'
 import { Ribbon } from './Ribbon'
@@ -58,6 +58,7 @@ export default function App() {
               </button>
             )
           })}
+          <ConnectionStatus />
         </aside>
         <main>
           <header className="row">

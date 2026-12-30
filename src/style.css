@@ -90,6 +90,16 @@ aside button {
 aside button:nth-child(6) {
   margin-top: auto;
 }
+.connection {
+  padding: 10px 6px 0;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.connection button {
+  color: var(--accent);
+  padding: 8px 0;
+}
 main {
   min-height: 0;
   min-width: 0;

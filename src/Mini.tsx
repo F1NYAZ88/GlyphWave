@@ -8,11 +8,24 @@ import { usePlayer, move, rate, toggle, seek } from './player'
 import { Scene } from './visual/Scene'
 
 function snapshot() {
-  const { current, playing, position, duration, likes, dislikes } = usePlayer.getState()
+  const {
+    current,
+    playing,
+    loading,
+    tuning,
+    reconnecting,
+    waveRetry,
+    position,
+    duration,
+    likes,
+    dislikes,
+  } = usePlayer.getState()
   const v = useApp.getState().visual
   return {
     current,
     playing,
+    pause: playing || loading || tuning,
+    reconnecting: reconnecting || waveRetry,
     position,
     duration,
     like: !!current && likes.includes(current.id),
@@ -67,7 +80,13 @@ export function Mini() {
       </div>
       <div className="miniInfo" data-tauri-drag-region>
         <div className="row" data-tauri-drag-region>
-          <Song track={s.current} />
+          {s.reconnecting ? (
+            <span className="muted" role="status">
+              Переподключаемся…
+            </span>
+          ) : (
+            <Song track={s.current} />
+          )}
           <Icon
             icon={Maximize2}
             title="К плееру"
@@ -77,9 +96,9 @@ export function Mini() {
         <div className="row">
           <Icon icon={SkipBack} title="Назад" onClick={() => send('prev')} />
           <Icon
-            icon={s.playing ? Pause : Play}
+            icon={s.pause ? Pause : Play}
             className="primary round"
-            title={s.playing ? 'Пауза' : 'Играть'}
+            title={s.pause ? 'Пауза' : 'Играть'}
             onClick={() => send('toggle')}
           />
           <Icon icon={SkipForward} title="Далее" onClick={() => send('next')} />

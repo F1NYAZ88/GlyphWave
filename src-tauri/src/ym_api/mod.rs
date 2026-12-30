@@ -34,19 +34,32 @@ impl Api {
     }
 }
 
-async fn send(request: RequestBuilder) -> Result<Response> {
-    let request = request.timeout(Duration::from_secs(18));
+fn transient(status: reqwest::StatusCode) -> bool {
+    matches!(status.as_u16(), 408 | 429) || status.is_server_error()
+}
+
+// Keep the final HTTP response so the streaming proxy can forward its status.
+async fn send_with_retries(request: RequestBuilder) -> Result<Response> {
     for attempt in 0..3 {
-        let response = request.try_clone().ok_or(NETWORK)?.send().await;
-        if attempt == 2
-            || matches!(&response,Ok(r) if r.status().as_u16()!=429 && !r.status().is_server_error())
-        {
-            return response.map_err(|_| NETWORK.into());
+        match request.try_clone().ok_or(FORMAT)?.send().await {
+            Ok(r) if attempt == 2 || !transient(r.status()) => return Ok(r),
+            Err(e) if e.is_builder() || e.is_redirect() => return Err(FORMAT.into()),
+            Err(_) if attempt == 2 => return Err(NETWORK.into()),
+            _ => {}
         }
         tokio::time::sleep(Duration::from_millis(500 << attempt)).await;
     }
     unreachable!()
 }
+
+async fn send(request: RequestBuilder) -> Result<Response> {
+    let response = send_with_retries(request.timeout(Duration::from_secs(18))).await?;
+    if transient(response.status()) {
+        return Err(NETWORK.into());
+    }
+    Ok(response)
+}
+
 async fn result(request: RequestBuilder) -> Result<Value> {
     let r = send(request).await?;
     if r.status() == 401 {
@@ -55,7 +68,8 @@ async fn result(request: RequestBuilder) -> Result<Value> {
     if !r.status().is_success() {
         return Err(format!("Яндекс Музыка · HTTP {}", r.status().as_u16()));
     }
-    let mut v = r.json::<Value>().await.map_err(|_| FORMAT)?;
+    let bytes = r.bytes().await.map_err(|_| NETWORK)?;
+    let mut v = serde_json::from_slice::<Value>(&bytes).map_err(|_| FORMAT)?;
     v.get_mut("result")
         .map(Value::take)
         .ok_or_else(|| FORMAT.into())

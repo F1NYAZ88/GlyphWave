@@ -4,6 +4,7 @@ import { startWave, usePlayer } from './player'
 import type { Filters } from './batches'
 import { call } from './state'
 import { Loading, notify } from './ui'
+import { retryNetwork } from './reconnect'
 type Choice = { group: string; label: string; value: string; seed: boolean }
 const groups = {
   moodEnergy: 'Настроение',
@@ -16,16 +17,28 @@ export function Wave() {
   const [open, toggle] = useState(false),
     [choices, options] = useState<Choice[]>()
   const [selected, select] = useState(saved)
+  const [reconnecting, setReconnecting] = useState(false)
   const busy = usePlayer((s) => s.tuning),
     active = usePlayer((s) => !!s.current?.rotor)
   useEffect(() => {
-    if (open && !choices)
-      void call<Choice[]>('wave_options')
-        .then(options)
-        .catch((e) => {
-          notify(e)
-          toggle(false)
-        })
+    if (!open || choices) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setReconnecting(false)
+    void retryNetwork(
+      () => call<Choice[]>('wave_options'),
+      signal,
+      () => setReconnecting(true),
+    )
+      .then((data) => {
+        if (!signal.aborted) options(data)
+      })
+      .catch((e) => {
+        if (signal.aborted) return
+        notify(e)
+        toggle(false)
+      })
+    return () => controller.abort()
   }, [open, choices])
   function apply() {
     const f: Filters = { seeds: [] }
@@ -51,7 +64,13 @@ export function Wave() {
       {open && (
         <div className="popover">
           {!choices ? (
-            <Loading />
+            reconnecting ? (
+              <div className="center muted" role="status">
+                Переподключаемся…
+              </div>
+            ) : (
+              <Loading />
+            )
           ) : (
             <>
               {Object.entries(groups).map(([id, title]) => (

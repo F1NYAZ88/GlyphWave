@@ -3,6 +3,7 @@ import { ArrowLeft, Play } from 'lucide-react'
 import { usePlayer, query, play, time, type Card, type Track } from './player'
 import { Icon, Loading, notify } from './ui'
 import { Art, Song, Ratings } from './Controls'
+import { retryNetwork } from './reconnect'
 export function Library({ page }: { page: number }) {
   const likes = usePlayer((s) => s.likes),
     current = usePlayer((s) => s.current)
@@ -12,16 +13,16 @@ export function Library({ page }: { page: number }) {
     [cards, grid] = useState<Card[]>([])
   const [ids, queue] = useState<string[]>([])
   const cursor = useRef(0),
-    revision = useRef(0)
+    active = useRef<AbortSignal | null>(null)
   const [loadingMore, setMore] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
   const [busy, wait] = useState(false),
     [more, expand] = useState(false)
   const favorite = page === 1 ? likes : null
   useEffect(() => {
-    let alive = true
-    revision.current++
     cursor.current = 0
     setMore(false)
+    setReconnecting(false)
     show([])
     grid([])
     queue([])
@@ -30,11 +31,20 @@ export function Library({ page }: { page: number }) {
       wait(false)
       return
     }
+    const controller = new AbortController()
+    const signal = controller.signal
+    active.current = signal
+    const request = (params: object) =>
+      retryNetwork(
+        () => query(params),
+        signal,
+        () => setReconnecting(true),
+      )
     wait(true)
     async function fetchPage() {
       if (card?.kind === 'artist') {
-        const p = await query({ ...card, page: 0 })
-        if (!alive) return
+        const p = await request({ ...card, page: 0 })
+        if (signal.aborted) return
         cursor.current = 1
         show(p.tracks)
         expand(p.tracks.length === 50)
@@ -42,17 +52,17 @@ export function Library({ page }: { page: number }) {
       }
       const data = favorite
         ? { ids: favorite, tracks: [], cards: [] }
-        : await query(
+        : await request(
             card ?? (page === 2 ? { kind: 'playlists' } : { kind: 'search', text: text.trim() }),
           )
-      if (!alive) return
+      if (signal.aborted) return
       grid(data.cards)
       if (!data.ids.length) {
         show(data.tracks)
         return
       }
-      const p = await query({ kind: 'tracks', ids: data.ids.slice(0, 50) })
-      if (!alive) return
+      const p = await request({ kind: 'tracks', ids: data.ids.slice(0, 50) })
+      if (signal.aborted) return
       cursor.current = 50
       show(p.tracks)
       queue(data.ids)
@@ -62,35 +72,46 @@ export function Library({ page }: { page: number }) {
       () =>
         void fetchPage()
           .catch((e) => {
-            if (alive) notify(e)
+            if (!signal.aborted) notify(e)
           })
           .finally(() => {
-            if (alive) wait(false)
+            if (!signal.aborted) {
+              wait(false)
+              setReconnecting(false)
+            }
           }),
       page === 3 && !card ? 350 : 0,
     )
     return () => {
-      alive = false
+      controller.abort()
+      active.current = null
       clearTimeout(timer)
     }
   }, [page, card, text, favorite])
   async function nextPage() {
-    const rev = revision.current,
+    const signal = active.current,
       n = cursor.current
+    if (!signal || signal.aborted || loadingMore) return
     setMore(true)
     try {
       const artist = card?.kind === 'artist'
-      const p = await query(
-        artist ? { ...card, page: n } : { kind: 'tracks', ids: ids.slice(n, n + 50) },
+      const params = artist ? { ...card, page: n } : { kind: 'tracks', ids: ids.slice(n, n + 50) }
+      const p = await retryNetwork(
+        () => query(params),
+        signal,
+        () => setReconnecting(true),
       )
-      if (revision.current !== rev) return
+      if (signal.aborted) return
       show((old) => [...old, ...p.tracks])
       cursor.current += artist ? 1 : 50
       expand(artist ? p.tracks.length === 50 : cursor.current < ids.length)
     } catch (e) {
-      notify(e)
+      if (!signal.aborted) notify(e)
     } finally {
-      if (rev === revision.current) setMore(false)
+      if (!signal.aborted) {
+        setMore(false)
+        setReconnecting(false)
+      }
     }
   }
   const start = (i: number) => {
@@ -131,7 +152,13 @@ export function Library({ page }: { page: number }) {
         )
       )}
       {busy ? (
-        <Loading />
+        reconnecting ? (
+          <div className="center muted" role="status">
+            Переподключаемся…
+          </div>
+        ) : (
+          <Loading />
+        )
       ) : (
         <>
           {cards.length > 0 && (
@@ -170,7 +197,7 @@ export function Library({ page }: { page: number }) {
           ))}
           {more && (
             <button disabled={loadingMore} onClick={nextPage}>
-              {loadingMore ? 'Загрузка…' : 'Показать ещё'}
+              {reconnecting ? 'Переподключаемся…' : loadingMore ? 'Загрузка…' : 'Показать ещё'}
             </button>
           )}
           {!tracks.length && !cards.length && !more && (

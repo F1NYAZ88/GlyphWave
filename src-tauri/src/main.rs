@@ -42,6 +42,7 @@ fn main() {
             load_artwork,
             rate,
             stream,
+            stream_failure,
             wave,
             wave_options,
             feedback,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ArrowRight, Check, Copy, ExternalLink, KeyRound, LoaderCircle } from 'lucide-react'
 import { Brand, notify } from './ui'
-import { call, useApp, type Profile } from './state'
+import { call, useApp, type Profile, type StartupRetry } from './state'
 import { Ribbon } from './Ribbon'
 
 type Device = {
@@ -91,7 +91,41 @@ function Confirmation({ device, close }: { device: Device; close: () => void }) 
   )
 }
 
+function Reconnect({ startup }: { startup: StartupRetry }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    if (startup === 'checking') return
+    const update = () => setSeconds(Math.max(0, Math.ceil((startup.at - Date.now()) / 1000)))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => clearInterval(timer)
+  }, [startup])
+  const checking = startup === 'checking'
+  return (
+    <>
+      <h1>Нет связи с Яндексом</h1>
+      <p>Плеер откроется автоматически, когда соединение восстановится.</p>
+      <div className="row codeStatus" role="status">
+        <LoaderCircle className="spin" size={14} />
+        {checking ? 'Проверяем соединение…' : 'Следующая попытка'}
+        {!checking && <time>через {seconds} с</time>}
+      </div>
+      <button
+        className="primary"
+        disabled={checking}
+        onClick={checking ? undefined : startup.retry}
+      >
+        Повторить сейчас
+      </button>
+      <button disabled={checking} onClick={checking ? undefined : startup.cancel}>
+        Отменить и перейти ко входу
+      </button>
+    </>
+  )
+}
+
 export function Login() {
+  const startup = useApp((s) => s.startup)
   const [device, setDevice] = useState<Device>()
   const [busy, setBusy] = useState(false)
   const [manual, setManual] = useState(false)
@@ -116,7 +150,9 @@ export function Login() {
       </section>
       <div className="center">
         <div className="form">
-          {device ? (
+          {startup ? (
+            <Reconnect startup={startup} />
+          ) : device ? (
             <Confirmation device={device} close={close} />
           ) : manual ? (
             <form
@@ -161,7 +197,7 @@ export function Login() {
               </button>
             </>
           )}
-          {!manual && !device && (
+          {!startup && !manual && !device && (
             <button disabled={busy} onClick={() => useApp.setState({ page: 4, guest: true })}>
               Попробовать визуалы
             </button>
